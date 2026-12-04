@@ -1,6 +1,6 @@
 Name:           waydroid
 Version:        1.6.3
-Release:        10
+Release:        11
 Summary:        Container-based approach to boot a full Android system
 License:        GPLv3
 URL:            https://waydro.id/
@@ -42,6 +42,9 @@ Patch15:        0016-initializer-do-not-abort-when-a-preinstalled-image-d.patch
 Patch16:        0017-initializer-Remove-Android-over-D-Bus-on-Sailfish-OS.patch
 # A stalled or dropped image download resumes (HTTP Range) instead of hanging
 Patch17:        0018-http-Resume-a-stalled-or-dropped-download.patch
+# Sailfish OS: GetGoogleServicesId over D-Bus reads the ID that Google Play's
+# registration asks for (the Waydroid app's settings), from the caller's data
+Patch18:        0019-container_manager-Google-Play-s-device-ID-over-D-Bus.patch
 
 BuildRequires:  systemd
 BuildRequires:  desktop-file-utils
@@ -50,6 +53,8 @@ Requires:       dnsmasq
 Requires:       python3-gbinder >= 1.3.0
 Requires:       python3-gobject
 Requires:       python3-dbus
+# GetGoogleServicesId (0019) reads Google services' database with Python's sqlite3
+Requires:       python3-sqlite
 Requires:       waydroid-sensors
 # Patch5; droid-config-pdx246-waydroid requires it
 Provides:       waydroid(vendor-view)

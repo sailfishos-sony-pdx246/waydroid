@@ -1,0 +1,149 @@
+From 42121c7088a57ec60a4e9e064baa901950fbd7fe Mon Sep 17 00:00:00 2001
+From: Johannes Meyer zum Alten Borgloh <code@jzab.de>
+Date: Fri, 4 Dec 2026 19:31:09 +0100
+Subject: [PATCH] container_manager: Google Play's device ID over D-Bus on
+ Sailfish OS
+
+Google Play lets an uncertified device such as Waydroid sign in once
+the device's Google Services Framework ID (android_id in gservices.db)
+is registered at https://www.google.com/android/uncertified. Waydroid's
+FAQ reads it with sqlite3 in "waydroid shell", as root. On Sailfish OS
+the Waydroid app shows it instead:
+id.waydro.ContainerManager.GetGoogleServicesId returns it, or an empty
+string while there is none (an image without Google apps, or Android
+has not yet started with a network connection).
+
+Android's data belongs to Android's users, so only root can read it.
+The method reads only the caller's own data, below the caller's home in
+~/.local/share/waydroid/data, each directory opened without following
+a symbolic link (open_user_dir), so it asks for no authorization. The
+database and its write-ahead log are copied into a directory of root's
+own and read there, at most 64 MiB each: Android's own files are never
+opened for writing, and the ID is read while Android runs or not.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tools/actions/container_manager.py | 98 ++++++++++++++++++++++++++++++
+ 1 file changed, 98 insertions(+)
+
+diff --git a/tools/actions/container_manager.py b/tools/actions/container_manager.py
+index fdcc641..8e4b45e 100644
+--- a/tools/actions/container_manager.py
++++ b/tools/actions/container_manager.py
+@@ -4,8 +4,12 @@
+ import logging
+ import os
+ import glob
++import pwd
+ import re
++import shutil
+ import signal
++import stat
++import tempfile
+ import tools.config
+ from contextlib import suppress
+ from shutil import which
+@@ -74,6 +78,100 @@ class DbusContainerManager(dbus.service.Object):
+         except AttributeError:
+             return {}
+ 
++    # Sailfish OS: the ID that Google Play's registration of uncertified
++    # devices asks for (google_services_id), from the caller's own Android
++    # data, while Android runs or not. Empty while there is none: Android
++    # without Google apps, or not yet started with a network connection. It
++    # reads only the caller's own data, so it asks for no authorization.
++    @helpers.logging.log_exceptions
++    @dbus.service.method("id.waydro.ContainerManager", in_signature='', out_signature='s', sender_keyword="sender", connection_keyword="conn")
++    def GetGoogleServicesId(self, sender=None, conn=None):
++        dbus_info = dbus.Interface(conn.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus/Bus", False), "org.freedesktop.DBus")
++        return google_services_id(int(dbus_info.GetConnectionUnixUser(sender)))
++
++# Sailfish OS: Google Play lets an uncertified device like Waydroid sign in
++# once its Google Services Framework ID (android_id in gservices.db) is
++# registered at https://www.google.com/android/uncertified. Waydroid's FAQ
++# reads it with sqlite3 in "waydroid shell"; google_services_id() reads it for
++# the Waydroid app. Android's data belongs to Android's users, so only root
++# can read it: below the caller's home, in ~/.local/share/waydroid/data, each
++# directory opened without following a symbolic link. The database and its
++# write-ahead log are copied into a directory of root's own and read there,
++# so Android's own files are never opened for writing.
++gservices_dirs = [
++    ["data", "com.google.android.gsf", "databases"],
++    ["data", "com.google.android.gms", "databases"],
++]
++gservices_max_size = 64 * 1024 * 1024
++
++def copy_regular_file(dir_fd, name, target):
++    # False if name is no regular file below dir_fd (a link is not followed)
++    # or larger than gservices_max_size
++    try:
++        src = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
++    except OSError:
++        return False
++    try:
++        st = os.fstat(src)
++        if not stat.S_ISREG(st.st_mode) or st.st_size > gservices_max_size:
++            return False
++        copied = 0
++        with open(target, "wb") as out:
++            while True:
++                chunk = os.read(src, 1024 * 1024)
++                if not chunk:
++                    break
++                copied += len(chunk)
++                if copied > gservices_max_size:
++                    return False
++                out.write(chunk)
++        return True
++    finally:
++        os.close(src)
++
++def read_android_id(dir_fd):
++    # Imported here: without the module the service still starts
++    import sqlite3
++    tmp = tempfile.mkdtemp(prefix="waydroid-gservices-")
++    row = None
++    try:
++        db_path = os.path.join(tmp, "gservices.db")
++        if not copy_regular_file(dir_fd, "gservices.db", db_path):
++            return ""
++        copy_regular_file(dir_fd, "gservices.db-wal", db_path + "-wal")
++        db = sqlite3.connect(db_path)
++        try:
++            row = db.execute("SELECT value FROM main WHERE name = 'android_id'").fetchone()
++        finally:
++            db.close()
++    except Exception as e:
++        logging.debug("Cannot read gservices.db: {}".format(e))
++        return ""
++    finally:
++        shutil.rmtree(tmp, ignore_errors=True)
++    value = str(row[0]).strip() if row and row[0] is not None else ""
++    return value if value.isdigit() else ""
++
++def google_services_id(uid):
++    try:
++        home = pwd.getpwuid(uid).pw_dir
++    except KeyError:
++        return ""
++    if not home or home == "/":
++        return ""
++    home = os.path.realpath(home)
++    for parts in gservices_dirs:
++        fd = actions.initializer.open_user_dir(home, [".local", "share", "waydroid", "data"] + parts)
++        if fd is None:
++            continue
++        try:
++            value = read_android_id(fd)
++        finally:
++            os.close(fd)
++        if value:
++            return value
++    return ""
++
+ def set_permissions(args, perm_list=None, mode="777"):
+     def chmod(path, mode):
+         if os.path.exists(path):
+-- 
+2.53.0
+
