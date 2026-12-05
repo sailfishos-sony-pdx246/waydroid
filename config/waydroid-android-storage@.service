@@ -1,0 +1,12 @@
+# Android's storage in ~/android_storage of user %i, where Sailfish OS looks
+# for Android's files, before the user's session starts: user@.service wants
+# this unit (user@.service.wants). Nothing happens before Android has started
+# once and made its storage; Waydroid's container service mounts it then.
+[Unit]
+Description=Android's storage in the home folder of user %i
+After=systemd-user-sessions.service create-home@%i.service
+Before=user@%i.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/lib/waydroid/tools/helpers/android_storage.py mount %i

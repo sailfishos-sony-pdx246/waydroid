@@ -1,6 +1,6 @@
 Name:           waydroid
 Version:        1.6.3
-Release:        11
+Release:        12
 Summary:        Container-based approach to boot a full Android system
 License:        GPLv3
 URL:            https://waydro.id/
@@ -45,6 +45,10 @@ Patch17:        0018-http-Resume-a-stalled-or-dropped-download.patch
 # Sailfish OS: GetGoogleServicesId over D-Bus reads the ID that Google Play's
 # registration asks for (the Waydroid app's settings), from the caller's data
 Patch18:        0019-container_manager-Google-Play-s-device-ID-over-D-Bus.patch
+# Sailfish OS: Android's storage in ~/android_storage, where Sailfish OS looks
+# for Android's files (Gallery, the file index, sandboxed apps); with
+# waydroid-android-storage@.service
+Patch19:        0020-android_storage-Android-s-storage-in-android_storage.patch
 
 BuildRequires:  systemd
 BuildRequires:  desktop-file-utils
@@ -113,6 +117,10 @@ make install DESTDIR=%{buildroot} USE_SYSTEMD=0
 
 install -D -m644 ../config/waydroid-container.service %{buildroot}/%{_unitdir}/waydroid-container.service
 install -D -m644 ../config/waydroid-session.service %{buildroot}/%{_userunitdir}/waydroid-session.service
+# Android's storage in ~/android_storage before the user's session starts
+install -D -m644 ../config/waydroid-android-storage@.service %{buildroot}/%{_unitdir}/waydroid-android-storage@.service
+mkdir -p %{buildroot}/%{_unitdir}/user@.service.wants
+ln -s ../waydroid-android-storage@.service %{buildroot}/%{_unitdir}/user@.service.wants/waydroid-android-storage@.service
 install -D -m644 ../config/waydroid.conf %{buildroot}/etc/modules-load.d/waydroid.conf
 # The container service is not enabled at boot, also where presets are applied
 install -D -m644 ../config/waydroid.preset %{buildroot}%{_prefix}/lib/systemd/system-preset/80-waydroid.preset
@@ -180,6 +188,9 @@ waydroid upgrade -o || :
 %{_bindir}/waydroid
 %{_prefix}/lib/waydroid
 %{_unitdir}/waydroid-container.service
+%{_unitdir}/waydroid-android-storage@.service
+%dir %{_unitdir}/user@.service.wants
+%{_unitdir}/user@.service.wants/waydroid-android-storage@.service
 %{_prefix}/lib/systemd/system-preset/80-waydroid.preset
 %{_datadir}/dbus-1/
 %{_datadir}/applications/

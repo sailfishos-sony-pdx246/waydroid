@@ -1,0 +1,355 @@
+From f38a33aa6414bb45c5729817477a224bcea5479a Mon Sep 17 00:00:00 2001
+From: Johannes Meyer zum Alten Borgloh <code@jzab.de>
+Date: Fri, 4 Dec 2026 21:28:20 +0100
+Subject: [PATCH] android_storage: Android's storage in ~/android_storage on
+ Sailfish OS
+
+Sailfish OS looks for Android's files in ~/android_storage, where
+Jolla's Android App Support keeps them: Gallery's album "Android(TM)
+storage", the file index and the storage page in Settings. The
+sandboxes of Jolla's apps let them in only through folders there (the
+permissions Pictures, Music, Documents, ...).
+
+Android's internal storage is ~/.local/share/waydroid/data/media/0, and
+the device user can read and write it there: Sailfish OS has the user
+in the group media_rw, which owns it, and Android's default ACLs keep
+new files writable for that group. A symbolic link to it does not do
+for sandboxed apps: firejail whitelists the folders below the link at
+their real path and leaves out the link, so ~/android_storage is
+missing in the sandbox.
+
+So root binds the storage onto ~/android_storage
+(helpers/android_storage.py): before the user's session starts, run by
+the packaging's waydroid-android-storage@.service
+("python3 -I android_storage.py mount UID"), and when a session starts,
+for Android's first start, which makes the storage: it is looked for
+every 5 s for 10 min then. Remove unmounts it before it deletes the
+user's data, and removes the empty folder.
+
+Each folder below the user's home is opened without following a link,
+and the mount is made between the opened folders (/proc/self/fd).
+Anything else at ~/android_storage stays as it is: a link, a file, a
+folder with files or of another user, another mount. A mount of a
+storage deleted since is replaced.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tools/actions/container_manager.py |  30 ++++
+ tools/actions/initializer.py       |   6 +
+ tools/helpers/__init__.py          |   1 +
+ tools/helpers/android_storage.py   | 236 +++++++++++++++++++++++++++++
+ 4 files changed, 273 insertions(+)
+ create mode 100644 tools/helpers/android_storage.py
+
+diff --git a/tools/actions/container_manager.py b/tools/actions/container_manager.py
+index 8e4b45e..86338d5 100644
+--- a/tools/actions/container_manager.py
++++ b/tools/actions/container_manager.py
+@@ -327,6 +327,36 @@ def do_start(args, session):
+ 
+     args.session = session
+ 
++    mount_android_storage(args, session)
++
++# Sailfish OS: Android's storage in the user's ~/android_storage
++# (helpers.android_storage), where waydroid-android-storage@.service mounts it
++# before the user's session starts. Android makes its storage at its first
++# start, after a while: looked for every 5 seconds for 10 minutes, while this
++# session lasts.
++def mount_android_storage(args, session):
++    try:
++        uid = int(session["user_id"])
++    except (KeyError, ValueError):
++        return
++    if uid == 0:
++        return
++    tries = [120]
++
++    def try_mount():
++        if getattr(args, "session", None) is not session:
++            return False
++        tries[0] -= 1
++        try:
++            result = helpers.android_storage.mount(uid)
++        except Exception as e:
++            logging.warning("Android's storage is not mounted in the home folder: {}".format(e))
++            return False
++        return result == helpers.android_storage.NO_STORAGE and tries[0] > 0
++
++    if try_mount():
++        GLib.timeout_add_seconds(5, try_mount)
++
+ def stop(args, quit_session=True):
+     if not actions.initializer.is_initialized(args):
+         raise RuntimeError("Waydroid is not initialized")
+diff --git a/tools/actions/initializer.py b/tools/actions/initializer.py
+index 2aa493c..31e7cc6 100644
+--- a/tools/actions/initializer.py
++++ b/tools/actions/initializer.py
+@@ -299,6 +299,12 @@ def remove(args, uid, session_pid=None):
+             shutil.rmtree(path)
+         else:
+             os.unlink(path)
++    # Android's storage off ~/android_storage first: a mount of it would stay
++    # there, of a deleted folder
++    try:
++        helpers.android_storage.unmount(uid)
++    except Exception as e:
++        logging.warning("Android's storage stays mounted in the home folder: {}".format(e))
+     remove_user_state(uid, points)
+     logging.info("Android is removed")
+ 
+diff --git a/tools/helpers/__init__.py b/tools/helpers/__init__.py
+index 73c1a2a..b0826e6 100644
+--- a/tools/helpers/__init__.py
++++ b/tools/helpers/__init__.py
+@@ -13,3 +13,4 @@ import tools.helpers.gpu
+ import tools.helpers.protocol
+ import tools.helpers.version
+ import tools.helpers.logging
++import tools.helpers.android_storage
+diff --git a/tools/helpers/android_storage.py b/tools/helpers/android_storage.py
+new file mode 100644
+index 0000000..78ecd1b
+--- /dev/null
++++ b/tools/helpers/android_storage.py
+@@ -0,0 +1,236 @@
++# Copyright 2026 Johannes Meyer zum Alten Borgloh
++# SPDX-License-Identifier: GPL-3.0-or-later
++#
++# Sailfish OS: Android's internal storage (/storage/emulated/0 in Android,
++# ~/.local/share/waydroid/data/media/0 on the host) in ~/android_storage, the
++# folder where Sailfish OS looks for Android's files (Jolla's Android App
++# Support keeps them there): Gallery's album "Android(TM) storage", the file
++# index and the storage page in Settings. The sandboxes of Jolla's apps let
++# them in only through folders there (the permissions Pictures, Music, ...).
++#
++# The device user can read and write Android's storage: Sailfish OS has the
++# user in the group media_rw, which owns it, and Android's default ACLs keep
++# new files writable for that group. A link would not do: the sandbox
++# resolves links, and then the folders it lets the app see do not match. So
++# root binds Android's storage onto ~/android_storage: before the user's
++# session starts (waydroid-android-storage@.service), and when Android starts,
++# for its first start, which creates the storage. Remove Android unmounts it
++# before Android's data is deleted.
++#
++# The user owns the folders on the way: each is opened without following a
++# link, and the mount is made between the opened folders (/proc/self/fd).
++# Standard library only, as it also runs on its own:
++#   python3 -I android_storage.py mount|unmount UID
++import logging
++import os
++import pwd
++import sys
++
++TARGET = "android_storage"
++STORAGE = [".local", "share", "waydroid", "data", "media", "0"]
++
++# mount()'s results
++MOUNTED = "mounted"
++NO_STORAGE = "no storage"
++LEFT_ALONE = "left alone"
++
++_MS_BIND = 4096
++_MNT_DETACH = 2
++_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
++
++_lib = None
++
++def _libc():
++    global _lib
++    if _lib is None:
++        import ctypes
++        lib = ctypes.CDLL(None, use_errno=True)
++        lib.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
++                              ctypes.c_ulong, ctypes.c_void_p]
++        lib.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
++        _lib = lib
++    return _lib
++
++def _check(ret):
++    if ret != 0:
++        import ctypes
++        e = ctypes.get_errno()
++        raise OSError(e, os.strerror(e))
++
++def _fd_path(fd):
++    return "/proc/self/fd/{}".format(fd).encode()
++
++def _user(uid):
++    # The user's passwd entry; None for root and users without a home
++    if uid == 0:
++        return None
++    try:
++        pw = pwd.getpwuid(uid)
++    except KeyError:
++        return None
++    if not pw.pw_dir or pw.pw_dir == "/":
++        return None
++    return pw
++
++def _open_home(pw):
++    try:
++        fd = os.open(os.path.realpath(pw.pw_dir), _DIR_FLAGS)
++    except OSError:
++        return None
++    if os.fstat(fd).st_uid != pw.pw_uid:
++        os.close(fd)
++        return None
++    return fd
++
++def _open_below(dir_fd, parts):
++    # dir_fd/parts, no part a link; None if missing
++    fd = None
++    for part in parts:
++        try:
++            next_fd = os.open(part, _DIR_FLAGS, dir_fd=dir_fd if fd is None else fd)
++        except OSError:
++            next_fd = None
++        if fd is not None:
++            os.close(fd)
++        if next_fd is None:
++            return None
++        fd = next_fd
++    return fd
++
++def _mount_id(fd):
++    with open("/proc/self/fdinfo/{}".format(fd)) as f:
++        for line in f:
++            if line.startswith("mnt_id:"):
++                return int(line.split()[1])
++    raise OSError("no mount ID for descriptor {}".format(fd))
++
++def _same_dir(a, b):
++    sa = os.fstat(a)
++    sb = os.fstat(b)
++    return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
++
++def _deleted(fd):
++    # A folder that has been deleted (rmdir leaves it no link)
++    return os.fstat(fd).st_nlink == 0
++
++def _detach(home, ours):
++    # Unmounts ~/android_storage while what is mounted there is ours(fd).
++    # A stack of mounts goes one by one.
++    for _ in range(16):
++        try:
++            target = os.open(TARGET, _DIR_FLAGS, dir_fd=home)
++        except OSError:
++            return
++        try:
++            if _mount_id(target) == _mount_id(home) or not ours(target):
++                return
++            # Lazily: a file open there (Gallery's, the file index's) does
++            # not keep it
++            _check(_libc().umount2(_fd_path(target), _MNT_DETACH))
++        finally:
++            os.close(target)
++
++def _open_target(home, pw):
++    # ~/android_storage, made if missing; None if it is no folder (a link, a
++    # file)
++    made = False
++    try:
++        os.mkdir(TARGET, 0o755, dir_fd=home)
++        made = True
++    except FileExistsError:
++        pass
++    try:
++        fd = os.open(TARGET, _DIR_FLAGS, dir_fd=home)
++    except OSError:
++        return None
++    if made:
++        os.fchown(fd, pw.pw_uid, pw.pw_gid)
++        os.fchmod(fd, 0o755)
++    return fd
++
++def mount(uid):
++    # Binds the user's Android storage onto ~/android_storage. MOUNTED, also
++    # if it was already; NO_STORAGE while Android has not made it (nothing
++    # is made in the home then); LEFT_ALONE if something else is there: a
++    # link, a file, a folder with files or of another user, another mount.
++    pw = _user(uid)
++    home = _open_home(pw) if pw else None
++    if home is None:
++        return NO_STORAGE
++    try:
++        storage = _open_below(home, STORAGE)
++        if storage is None:
++            return NO_STORAGE
++        try:
++            # A mount left from a storage deleted since without Remove
++            # Android goes first
++            _detach(home, _deleted)
++            target = _open_target(home, pw)
++            if target is None:
++                return LEFT_ALONE
++            try:
++                if _mount_id(target) != _mount_id(home):
++                    return MOUNTED if _same_dir(target, storage) else LEFT_ALONE
++                if os.fstat(target).st_uid != pw.pw_uid or os.listdir(target):
++                    return LEFT_ALONE
++                _check(_libc().mount(_fd_path(storage), _fd_path(target), None, _MS_BIND, None))
++                logging.info("Android's storage is mounted on {}/{}".format(pw.pw_dir, TARGET))
++                return MOUNTED
++            finally:
++                os.close(target)
++        finally:
++            os.close(storage)
++    finally:
++        os.close(home)
++
++def unmount(uid):
++    # Undoes mount(): unmounts the user's Android storage from
++    # ~/android_storage (also one deleted since), then removes the folder if
++    # it is empty. Anything else there stays.
++    pw = _user(uid)
++    home = _open_home(pw) if pw else None
++    if home is None:
++        return
++    try:
++        storage = _open_below(home, STORAGE)
++        try:
++            def ours(fd):
++                return _deleted(fd) or (storage is not None and _same_dir(fd, storage))
++            _detach(home, ours)
++        finally:
++            if storage is not None:
++                os.close(storage)
++        try:
++            target = os.open(TARGET, _DIR_FLAGS, dir_fd=home)
++        except OSError:
++            return
++        try:
++            if _mount_id(target) != _mount_id(home) or os.fstat(target).st_uid != pw.pw_uid or \
++               os.listdir(target):
++                return
++        finally:
++            os.close(target)
++        try:
++            os.rmdir(TARGET, dir_fd=home)
++            logging.info("Removed the empty {}/{}".format(pw.pw_dir, TARGET))
++        except OSError:
++            pass
++    finally:
++        os.close(home)
++
++def main(argv):
++    logging.basicConfig(level=logging.INFO, format="%(message)s")
++    if len(argv) != 3 or argv[1] not in ["mount", "unmount"] or not argv[2].isdigit():
++        print("Usage: {} mount|unmount UID".format(argv[0]), file=sys.stderr)
++        return 2
++    uid = int(argv[2])
++    if argv[1] == "mount":
++        result = mount(uid)
++        if result != MOUNTED:
++            logging.info("Android's storage of user {} is not mounted: {}".format(uid, result))
++    else:
++        unmount(uid)
++    return 0
++
++if __name__ == "__main__":
++    sys.exit(main(sys.argv))
+-- 
+2.53.0
+
