@@ -1,0 +1,188 @@
+From 4611796483f3c8a46e4741abb9e92d240708c99f Mon Sep 17 00:00:00 2001
+From: Johannes Meyer zum Alten Borgloh <code@jzab.de>
+Date: Sat, 5 Dec 2026 09:29:27 +0100
+Subject: [PATCH] container_manager: ScanMedia, a media scan of Android's
+ storage on Sailfish OS
+
+Files that come into Android's storage from the host (Sailfish OS's
+~/android_storage, helpers/android_storage.py) reach Android's media
+database, which Android's galleries and pickers use, only by a scan;
+Android scans its storage at its start. Android's Files app shows them
+at once.
+
+id.waydro.ContainerManager.ScanMedia asks Android's media scanner to
+scan the whole storage: MEDIA_SCANNER_SCAN_FILE for /storage/emulated/0
+through Android's cmd in lxc-attach (am is a script that needs Android's
+environment). The scanner skips the files it knows and drops those that
+are gone: 18 items in 30-60 ms on pdx246, a picture copied in from the
+host listed within a second. The Waydroid app calls it whenever it
+comes to the front while Android runs.
+
+It scans only if the storage changed since the last scan of the
+session: helpers.android_storage.fingerprint, a digest of each entry's
+path, size and modification time, without the apps' own folder Android/
+(a photo's time may lie in the future, so the newest time alone would
+miss changes). The walk and lxc-attach run in a thread of their own; a
+request during a scan makes it look once more. Only the session's user
+or root may ask, and only while a session runs; it returns at once.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tools/actions/container_manager.py | 66 ++++++++++++++++++++++++++++++
+ tools/helpers/android_storage.py   | 37 +++++++++++++++++
+ 2 files changed, 103 insertions(+)
+
+diff --git a/tools/actions/container_manager.py b/tools/actions/container_manager.py
+index 86338d5..2e636f7 100644
+--- a/tools/actions/container_manager.py
++++ b/tools/actions/container_manager.py
+@@ -9,7 +9,9 @@ import re
+ import shutil
+ import signal
+ import stat
++import subprocess
+ import tempfile
++import threading
+ import tools.config
+ from contextlib import suppress
+ from shutil import which
+@@ -89,6 +91,21 @@ class DbusContainerManager(dbus.service.Object):
+         dbus_info = dbus.Interface(conn.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus/Bus", False), "org.freedesktop.DBus")
+         return google_services_id(int(dbus_info.GetConnectionUnixUser(sender)))
+ 
++    # Sailfish OS: the Waydroid app calls it whenever it comes to the front
++    # while Android runs (scan_media). Returns at once; nothing without a
++    # session. Only the session's user or root may ask.
++    @helpers.logging.log_exceptions
++    @dbus.service.method("id.waydro.ContainerManager", in_signature='', out_signature='', sender_keyword="sender", connection_keyword="conn")
++    def ScanMedia(self, sender=None, conn=None):
++        session = getattr(self.args, "session", None)
++        if session is None:
++            return
++        dbus_info = dbus.Interface(conn.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus/Bus", False), "org.freedesktop.DBus")
++        uid = str(dbus_info.GetConnectionUnixUser(sender))
++        if uid not in ["0", session["user_id"]]:
++            raise RuntimeError("Cannot scan the storage of another user's session")
++        scan_media(session)
++
+ # Sailfish OS: Google Play lets an uncertified device like Waydroid sign in
+ # once its Google Services Framework ID (android_id in gservices.db) is
+ # registered at https://www.google.com/android/uncertified. Waydroid's FAQ
+@@ -172,6 +189,55 @@ def google_services_id(uid):
+             return value
+     return ""
+ 
++# Sailfish OS: files that come into Android's storage from the host
++# (~/android_storage) reach Android's media database, which Android's
++# galleries and pickers use, only by a scan; Android scans its storage at its
++# start. scan_media() asks Android's media scanner to scan the whole storage
++# (it skips the files it knows, and drops those that are gone), but only if
++# the storage changed since the last scan of this session
++# (helpers.android_storage.fingerprint). In a thread of its own: the walk
++# through the storage and lxc-attach take a moment. A request that comes
++# while one runs makes it look once more.
++media_scan = {"lock": threading.Lock(), "busy": False, "again": False,
++              "session": None, "fingerprint": None}
++
++def scan_media(session):
++    with media_scan["lock"]:
++        if media_scan["busy"]:
++            media_scan["again"] = True
++            return
++        media_scan["busy"] = True
++    threading.Thread(target=scan_media_thread, args=(session,), daemon=True).start()
++
++def scan_media_thread(session):
++    while True:
++        try:
++            scan_media_once(session)
++        except Exception as e:
++            logging.warning("Android's storage was not scanned: {}".format(e))
++        with media_scan["lock"]:
++            if not media_scan["again"]:
++                media_scan["busy"] = False
++                return
++            media_scan["again"] = False
++
++def scan_media_once(session):
++    if media_scan["session"] is not session:
++        media_scan["session"] = session
++        media_scan["fingerprint"] = None
++    fingerprint = helpers.android_storage.fingerprint(int(session["user_id"]))
++    if fingerprint is None or fingerprint == media_scan["fingerprint"]:
++        return
++    # Android's cmd, not am: am is a script that needs Android's environment
++    command = ["lxc-attach", "-P", tools.config.defaults["lxc"], "-n", "waydroid",
++               "--clear-env", "--", "/system/bin/cmd", "activity", "broadcast",
++               "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
++               "-d", "file:///storage/emulated/0"]
++    subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
++                   timeout=30, check=True)
++    media_scan["fingerprint"] = fingerprint
++    logging.info("Android scans its storage, which changed since its last scan")
++
+ def set_permissions(args, perm_list=None, mode="777"):
+     def chmod(path, mode):
+         if os.path.exists(path):
+diff --git a/tools/helpers/android_storage.py b/tools/helpers/android_storage.py
+index 78ecd1b..c6b1374 100644
+--- a/tools/helpers/android_storage.py
++++ b/tools/helpers/android_storage.py
+@@ -17,10 +17,15 @@
+ # for its first start, which creates the storage. Remove Android unmounts it
+ # before Android's data is deleted.
+ #
++# Files that come in from the host reach Android's media database only by a
++# scan: fingerprint() tells the container service whether the storage changed
++# since Android's last one (ScanMedia).
++#
+ # The user owns the folders on the way: each is opened without following a
+ # link, and the mount is made between the opened folders (/proc/self/fd).
+ # Standard library only, as it also runs on its own:
+ #   python3 -I android_storage.py mount|unmount UID
++import hashlib
+ import logging
+ import os
+ import pwd
+@@ -218,6 +223,38 @@ def unmount(uid):
+     finally:
+         os.close(home)
+ 
++def fingerprint(uid):
++    # A digest of the user's Android storage, without the apps' own folder
++    # Android/: each entry's path, size and modification time. A file added
++    # there, removed, moved or changed changes it, whatever its time (a
++    # photo's may lie in the future). None without storage. Nothing is
++    # followed: os.fwalk does not go into links.
++    pw = _user(uid)
++    home = _open_home(pw) if pw else None
++    if home is None:
++        return None
++    try:
++        storage = _open_below(home, STORAGE)
++    finally:
++        os.close(home)
++    if storage is None:
++        return None
++    try:
++        digest = hashlib.sha1()
++        for path, dirs, files, dir_fd in os.fwalk(dir_fd=storage):
++            if path == ".":
++                dirs[:] = [d for d in dirs if d != "Android"]
++            for name in dirs + files:
++                try:
++                    st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
++                except OSError:
++                    continue
++                entry = "{}/{}\0{}\0{}\n".format(path, name, st.st_size, st.st_mtime_ns)
++                digest.update(entry.encode("utf-8", "surrogateescape"))
++        return digest.hexdigest()
++    finally:
++        os.close(storage)
++
+ def main(argv):
+     logging.basicConfig(level=logging.INFO, format="%(message)s")
+     if len(argv) != 3 or argv[1] not in ["mount", "unmount"] or not argv[2].isdigit():
+-- 
+2.53.0
+

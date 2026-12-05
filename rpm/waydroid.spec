@@ -1,6 +1,6 @@
 Name:           waydroid
 Version:        1.6.3
-Release:        12
+Release:        13
 Summary:        Container-based approach to boot a full Android system
 License:        GPLv3
 URL:            https://waydro.id/
@@ -49,6 +49,9 @@ Patch18:        0019-container_manager-Google-Play-s-device-ID-over-D-Bus.patch
 # for Android's files (Gallery, the file index, sandboxed apps); with
 # waydroid-android-storage@.service
 Patch19:        0020-android_storage-Android-s-storage-in-android_storage.patch
+# Sailfish OS: ScanMedia over D-Bus has Android scan its storage if it changed
+# (the Waydroid app asks whenever it comes to the front)
+Patch20:        0021-container_manager-ScanMedia-a-media-scan-of-Android-.patch
 
 BuildRequires:  systemd
 BuildRequires:  desktop-file-utils
