@@ -1,0 +1,53 @@
+From 37d19d57e6dfde7e6384f186b3ab69d0c1b4ae56 Mon Sep 17 00:00:00 2001
+From: "Claude Opus 5.5" <noreply@anthropic.com>
+Date: Thu, 10 Dec 2026 20:46:06 +0100
+Subject: [PATCH 26/27] user_manager: Mark the launchers as Android apps for
+ Sailfish OS's home screen
+
+Sailfish OS's home screen ties a launcher to its window by the window's
+process. All Android apps come from Waydroid's one process, so it cannot
+tell them apart. For Android apps it has another way: a launcher with
+X-apkd-packageName=<package> is matched with the compositor window whose
+class name is that package, which is what windows made through lipstick's
+alien_manager protocol get (Waydroid's compositor uses it when lipstick
+offers it). A tap on the launcher then raises the app's own window, and
+the launcher grid and lock screen treat the launcher as an Android app.
+
+Add the key to every launcher, and drop X-Nemo-Single-Instance=no: with
+it, the home screen never raises a matching window and always calls the
+launcher's D-Bus method. Without per-app windows (the runner's full UI),
+no window matches and the launcher calls the runner as before.
+
+Taken from the Nothing Phone (3a) Sailfish OS port: github.com/sfosasteroids/waydroid,
+branch asteroids, rpm/0024.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tools/services/user_manager.py | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/tools/services/user_manager.py b/tools/services/user_manager.py
+index 2a8d582..1aa8776 100644
+--- a/tools/services/user_manager.py
++++ b/tools/services/user_manager.py
+@@ -137,8 +137,15 @@ def start(args, session, unlocked_cb=None):
+         desktop_file.set_string("Desktop Entry", "X-Maemo-Object-Path", "/org/sailfishosopen/WaydroidRunner")
+         desktop_file.set_string("Desktop Entry", "X-Maemo-Method", "org.sailfishosopen.WaydroidRunner.activateWindow")
+         desktop_file.set_string("Desktop Entry", "X-Maemo-Fixed-Args", packageName)
+-        # The window is the runner's: always call it, never only raise it
+-        desktop_file.set_string("Desktop Entry", "X-Nemo-Single-Instance", "no")
++        # Sailfish OS's home screen treats launchers with this key as Android
++        # apps: it matches them with the compositor's window of that package
++        # (lipstick's alien_manager windows) instead of by process, and a tap
++        # raises that window; without one (the runner's full UI) it calls the
++        # runner. Single instance (the default): with "no", a tap would always
++        # call the runner and never raise the app's window.
++        with suppress(GLib.GError):
++            desktop_file.remove_key("Desktop Entry", "X-Nemo-Single-Instance")
++        desktop_file.set_string("Desktop Entry", "X-apkd-packageName", packageName)
+         desktop_file.set_string("Desktop Entry", "Icon", str(waydroid_data_icons_dir / f"{packageName}.png"))
+         glib_key_file_prepend_string_list(desktop_file, "Desktop Entry", "Categories", ["X-WayDroid-App"])
+         desktop_file.set_string_list("Desktop Entry", "X-Purism-FormFactor", ["Workstation", "Mobile"])
+-- 
+2.53.0
+

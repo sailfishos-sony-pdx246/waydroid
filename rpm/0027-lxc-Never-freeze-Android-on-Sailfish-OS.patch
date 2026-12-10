@@ -1,0 +1,57 @@
+From 88e3849d129cd6be9077ceddc154fae83e6c6100 Mon Sep 17 00:00:00 2001
+From: "Claude Opus 5.5" <noreply@anthropic.com>
+Date: Wed, 25 Nov 2026 12:22:43 +0200
+Subject: [PATCH 27/27] lxc: Never freeze Android on Sailfish OS
+
+Waydroid's power manager in Android asks the host to freeze the whole
+container (suspend_action freeze) when the user-activity timeout expires
+and no Android window is open, and only launching an Android app thaws it.
+On Sailfish OS that is most of the time, and a frozen Android:
+
+- gets no messages: Viber, Discord and others notify nothing until an
+  Android app is opened again;
+- stops alarms and background playback;
+- hangs the phone's camera for Sailfish OS apps: the camera provider is
+  shared with the container (binder-bridge) and calls back into the
+  container's cameraserver synchronously; the frozen cameraserver never
+  answers, so the provider, minimediaservice and the Camera app hang
+  (seen: Camera "not responding" until the container was thawed).
+
+App Support never freezes Android. Default persist.waydroid.suspend to
+false in the base properties; Android sleeps with the display instead
+(SailfishKeyboard's HostDisplay) and saves power with Doze. A value set
+with "waydroid prop set persist.waydroid.suspend true" still wins.
+
+Taken from the Nothing Phone (3a) Sailfish OS port: github.com/sfosasteroids/waydroid,
+branch asteroids, rpm/0031.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tools/helpers/lxc.py | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/tools/helpers/lxc.py b/tools/helpers/lxc.py
+index a144c18..4627a4a 100644
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -325,6 +325,17 @@ def make_base_props(args):
+ 
+     props.append("waydroid.tools_version=" + tools.config.version)
+ 
++    # Sailfish OS: Android is never frozen, as with App Support. Waydroid's
++    # power manager otherwise asks for the container to be frozen once no
++    # Android window is open, and only an Android app's launch thaws it:
++    # messengers get no messages, alarms and background playback stop, and
++    # the phone's camera provider (shared with the container through
++    # binder-bridge) blocks on its callback into the frozen cameraserver,
++    # which hangs the Sailfish OS Camera app. Android sleeps with the
++    # display instead (SailfishKeyboard) and saves power with Doze.
++    # A default: "waydroid prop set persist.waydroid.suspend true" wins.
++    props.append("persist.waydroid.suspend=false")
++
+     if args.vendor_type == "MAINLINE":
+         props.append("ro.vndk.lite=true")
+ 
+-- 
+2.53.0
+

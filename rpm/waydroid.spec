@@ -1,6 +1,6 @@
 Name:           waydroid
 Version:        1.6.3
-Release:        15
+Release:        16
 Summary:        Container-based approach to boot a full Android system
 License:        GPLv3
 URL:            https://waydro.id/
@@ -65,6 +65,15 @@ Patch23:        0024-notification_manager-Close-Android-s-notifications-w.patch
 # /usr/share/waydroid-extra/overlay, mounted only for the images that
 # overlay.cfg names (based on the Nothing Phone (3a) port's 0025)
 Patch24:        0025-images-Mount-the-distribution-s-overlay-of-Android-p.patch
+# Sailfish OS's home screen matches launchers with X-apkd-packageName with the
+# compositor's window of that package (per-app windows) and raises it; without
+# one the launcher calls the Waydroid app as before (from the Nothing Phone (3a)
+# port)
+Patch25:        0026-user_manager-Mark-the-launchers-as-Android-apps-for-.patch
+# Sailfish OS: Android is never frozen (persist.waydroid.suspend defaults to
+# false), as with App Support: with a window per app, Android would otherwise
+# ask for a freeze whenever none is open (from the Nothing Phone (3a) port)
+Patch26:        0027-lxc-Never-freeze-Android-on-Sailfish-OS.patch
 
 BuildRequires:  systemd
 BuildRequires:  desktop-file-utils
