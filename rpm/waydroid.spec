@@ -1,6 +1,6 @@
 Name:           waydroid
 Version:        1.6.3
-Release:        13
+Release:        14
 Summary:        Container-based approach to boot a full Android system
 License:        GPLv3
 URL:            https://waydro.id/
@@ -52,6 +52,15 @@ Patch19:        0020-android_storage-Android-s-storage-in-android_storage.patch
 # Sailfish OS: ScanMedia over D-Bus has Android scan its storage if it changed
 # (the Waydroid app asks whenever it comes to the front)
 Patch20:        0021-container_manager-ScanMedia-a-media-scan-of-Android-.patch
+# Sailfish OS: the Google apps image's Messages, Contacts and Phone stay out of
+# the app grid, next to Sailfish OS's own (from the Nothing Phone (3a) port)
+Patch21:        0022-user_manager-Hide-the-GAPPS-image-s-phone-apps-too.patch
+# Sailfish OS: Lipstick reads a notification's image-data as BGRA, not RGBA:
+# red and blue are swapped for it (from the Nothing Phone (3a) port)
+Patch22:        0023-notification_manager-Image-data-in-Lipstick-s-byte-o.patch
+# Android's notifications are closed in Sailfish OS when Android stops, so a
+# restarted Android does not show them twice (from the Nothing Phone (3a) port)
+Patch23:        0024-notification_manager-Close-Android-s-notifications-w.patch
 
 BuildRequires:  systemd
 BuildRequires:  desktop-file-utils

@@ -1,0 +1,49 @@
+From a9b1ecf19024625fef744b52148d3a19c3e51dc4 Mon Sep 17 00:00:00 2001
+From: "Claude Opus 5.5" <noreply@anthropic.com>
+Date: Tue, 24 Nov 2026 09:48:17 +0200
+Subject: [PATCH 23/24] notification_manager: Image data in Lipstick's byte
+ order
+
+Lipstick wraps the image-data hint in a QImage of Format_ARGB32, which
+is BGRA in memory on little endian hosts, instead of reading the RGBA
+bytes the notification spec describes, so Android's notification
+images showed with red and blue swapped. Swap them for Lipstick.
+
+Taken from the Nothing Phone (3a) Sailfish OS port: github.com/sfosasteroids/waydroid,
+branch asteroids, rpm/0027.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tools/services/notification_manager.py | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/tools/services/notification_manager.py b/tools/services/notification_manager.py
+index edf48c8..dda9d09 100644
+--- a/tools/services/notification_manager.py
++++ b/tools/services/notification_manager.py
+@@ -59,6 +59,13 @@ def start(args, session):
+         if category:
+             hints["category"] = category
+         if image_data:
++            data = image_data.data
++            # Sailfish OS: Lipstick reads image-data as a QImage in
++            # Format_ARGB32 (BGRA bytes here) rather than the spec's RGBA,
++            # and only with 4 channels: swap red and blue
++            if image_data.has_alpha:
++                data = bytearray(data)
++                data[0::4], data[2::4] = data[2::4], data[0::4]
+             hints["image-data"] = dbus.types.Struct([
+                 image_data.width,
+                 image_data.height,
+@@ -66,7 +73,7 @@ def start(args, session):
+                 image_data.has_alpha,
+                 8,
+                 4 if image_data.has_alpha else 3,
+-                dbus.types.Array(image_data.data, signature = "y")
++                dbus.types.Array(data, signature = "y")
+             ])
+         try:
+             return dbus_proxy.Notify(app_name, replaces_id, app_icon, summary, body, actions_flat, hints, expire_timeout)
+-- 
+2.53.0
+

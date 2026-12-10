@@ -1,0 +1,36 @@
+From 74848bad7c073bb9307b6561c357768bb146c020 Mon Sep 17 00:00:00 2001
+From: "Claude Opus 5.5" <noreply@anthropic.com>
+Date: Thu, 10 Dec 2026 19:29:07 +0100
+Subject: [PATCH 22/24] user_manager: Hide the GAPPS image's phone apps too
+
+The GAPPS image brings Google's Messages, Contacts and Phone
+(com.google.android.apps.messaging, .contacts, .dialer). They were not in
+the list of system apps that get no launcher, so they appeared in the app
+grid next to the host's own messaging, contacts and phone apps. Add them;
+they stay reachable in Android's own UI.
+
+Taken from the Nothing Phone (3a) Sailfish OS port: github.com/sfosasteroids/waydroid,
+branch asteroids, rpm/0022.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tools/services/user_manager.py | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/tools/services/user_manager.py b/tools/services/user_manager.py
+index ed5e747..2a8d582 100644
+--- a/tools/services/user_manager.py
++++ b/tools/services/user_manager.py
+@@ -41,6 +41,9 @@ def start(args, session, unlocked_cb=None):
+         "com.android.gallery3d",
+         "com.android.inputmethod.latin",
+         "com.android.settings",
++        "com.google.android.apps.messaging",
++        "com.google.android.contacts",
++        "com.google.android.dialer",
+         "com.google.android.gms",
+         "org.lineageos.aperture",
+         "org.lineageos.eleven",
+-- 
+2.53.0
+

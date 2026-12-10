@@ -1,0 +1,128 @@
+From 8cb3593791eb94bf03bb8d30e8bad6cc51ddf7b8 Mon Sep 17 00:00:00 2001
+From: "Claude Opus 5.5" <noreply@anthropic.com>
+Date: Tue, 24 Nov 2026 09:52:31 +0200
+Subject: [PATCH 24/24] notification_manager: Close Android's notifications
+ when it stops
+
+Android forgets its notifications when it stops, and a new Android
+posts them again, so the host showed them twice, the old ones with
+actions that no longer reach anything. Keep the ids of the posted
+notifications in a file in the user's Waydroid state and close them when
+the session stops, or at the next start after a session that ended
+without stopping.
+
+Taken from the Nothing Phone (3a) Sailfish OS port: github.com/sfosasteroids/waydroid,
+branch asteroids, rpm/0028.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tools/services/notification_manager.py | 62 +++++++++++++++++++++++++-
+ 1 file changed, 61 insertions(+), 1 deletion(-)
+
+diff --git a/tools/services/notification_manager.py b/tools/services/notification_manager.py
+index dda9d09..67816ef 100644
+--- a/tools/services/notification_manager.py
++++ b/tools/services/notification_manager.py
+@@ -11,6 +11,50 @@ import dbus
+ 
+ stopping = False
+ bus_signals = []
++posted = None
++
++class PostedNotifications:
++    """The host notifications that Android's posted, kept in a file: they
++    go with Android (stop), or at the next start when the session ended
++    without stopping. Android forgets them when it stops, so a new Android
++    would post them again next to the old ones, whose actions no longer
++    reach anything."""
++
++    def __init__(self, path, close):
++        self.path = path
++        self.close = close
++        self.ids = set()
++        self.lock = threading.Lock()
++
++    def add(self, notification_id):
++        with self.lock:
++            if notification_id not in self.ids:
++                self.ids.add(notification_id)
++                self.save()
++
++    def remove(self, notification_id):
++        with self.lock:
++            if notification_id in self.ids:
++                self.ids.discard(notification_id)
++                self.save()
++
++    def save(self):
++        try:
++            self.path.write_text("".join(f"{i}\n" for i in sorted(self.ids)))
++        except OSError as e:
++            logging.warning(f"Failed to save the posted notifications: {e}")
++
++    def close_all(self):
++        with self.lock:
++            ids = set(self.ids)
++            try:
++                ids.update(int(line) for line in self.path.read_text().split())
++            except (OSError, ValueError):
++                pass
++            for notification_id in ids:
++                self.close(notification_id)
++            self.ids.clear()
++            self.save()
+ 
+ def start(args, session):
+ 
+@@ -76,17 +120,26 @@ def start(args, session):
+                 dbus.types.Array(data, signature = "y")
+             ])
+         try:
+-            return dbus_proxy.Notify(app_name, replaces_id, app_icon, summary, body, actions_flat, hints, expire_timeout)
++            notification_id = int(dbus_proxy.Notify(app_name, replaces_id, app_icon, summary, body, actions_flat, hints, expire_timeout))
++            posted.add(notification_id)
++            return notification_id
+         except dbus.DBusException as e:
+             logging.warning(f"Failed to post notification: {e}")
+             return INotifications.ID_NONE
+ 
+     def closeNotification(notification_id):
++        posted.remove(int(notification_id))
+         try:
+             dbus_proxy.CloseNotification(notification_id)
+         except dbus.DBusException as e:
+             logging.warning(f"Failed to close notification: {e}")
+ 
++    def closeHostNotification(notification_id):
++        try:
++            dbus_proxy.CloseNotification(dbus.types.UInt32(notification_id))
++        except dbus.DBusException as e:
++            logging.debug(f"Failed to close notification {notification_id}: {e}")
++
+     def onActivationToken(notification_id, token):
+         pending_tokens[int(notification_id)] = str(token)
+ 
+@@ -106,6 +159,11 @@ def start(args, session):
+         logging.info("Skipping notification manager service because we could not connect to the notifications server: %s", str(e))
+         return
+ 
++    global posted
++    posted = PostedNotifications(Path(session["waydroid_user_state"]) / "notifications", closeHostNotification)
++    # Left by a session that ended without stopping
++    posted.close_all()
++
+     listeners = []
+     pending_tokens = dict()
+     bus_signals.append(dbus_proxy.connect_to_signal("ActivationToken", onActivationToken))
+@@ -119,6 +177,8 @@ def start(args, session):
+ def stop(args):
+     global stopping
+     stopping = True
++    if posted:
++        posted.close_all()
+     for signal in bus_signals:
+         signal.remove()
+     try:
+-- 
+2.53.0
+
