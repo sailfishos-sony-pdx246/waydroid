@@ -1,6 +1,6 @@
 Name:           waydroid
 Version:        1.6.3
-Release:        14
+Release:        15
 Summary:        Container-based approach to boot a full Android system
 License:        GPLv3
 URL:            https://waydro.id/
@@ -61,6 +61,10 @@ Patch22:        0023-notification_manager-Image-data-in-Lipstick-s-byte-o.patch
 # Android's notifications are closed in Sailfish OS when Android stops, so a
 # restarted Android does not show them twice (from the Nothing Phone (3a) port)
 Patch23:        0024-notification_manager-Close-Android-s-notifications-w.patch
+# Sailfish OS: the distribution's own builds of Android parts in
+# /usr/share/waydroid-extra/overlay, mounted only for the images that
+# overlay.cfg names (based on the Nothing Phone (3a) port's 0025)
+Patch24:        0025-images-Mount-the-distribution-s-overlay-of-Android-p.patch
 
 BuildRequires:  systemd
 BuildRequires:  desktop-file-utils

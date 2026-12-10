@@ -1,0 +1,133 @@
+From 2e0850ca8831099d7b4dad5470b5683215d3a522 Mon Sep 17 00:00:00 2001
+From: Johannes Meyer zum Alten Borgloh <code@jzab.de>
+Date: Thu, 10 Dec 2026 19:45:36 +0100
+Subject: [PATCH] images: Mount the distribution's overlay of Android parts,
+ for its images
+
+A distribution may need its own builds of parts of the Android images:
+on Sailfish OS, Waydroid's compositor and task HAL that give each
+Android app a window of its own through Lipstick's alien_manager. The
+user's overlay in /var/lib/waydroid/overlay is for the user's own
+changes; packages have no place there.
+
+Mount /usr/share/waydroid-extra/overlay (and its vendor directory) read
+only, below the user's overlay, and also when the user's overlays are
+off: Android may need its parts. Only if it was built for the installed
+images, though: /usr/share/waydroid-extra/overlay.cfg names their build
+times ([images] system_datetime and vendor_datetime, as waydroid.cfg has
+them). Parts built for one image need not work with another (the task
+HAL calls Android's ActivityTaskManager by its transaction numbers), so
+after an update to other images Android starts without them.
+
+Based on the Nothing Phone (3a) Sailfish OS port's 0025
+(github.com/sfosasteroids/waydroid, branch asteroids), which mounts the
+overlay whatever the images.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tools/config/__init__.py |  4 ++++
+ tools/helpers/images.py  | 44 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 48 insertions(+)
+
+diff --git a/tools/config/__init__.py b/tools/config/__init__.py
+index 8fce3be..cc8a50c 100644
+--- a/tools/config/__init__.py
++++ b/tools/config/__init__.py
+@@ -47,6 +47,10 @@ defaults = {
+ defaults["images_path"] = defaults["work"] + "/images"
+ defaults["rootfs"] = defaults["work"] + "/rootfs"
+ defaults["overlay"] = defaults["work"] + "/overlay"
++# The distribution's own builds of Android parts, read only, below the user's
++# overlay; overlay.cfg names the images they were built for
++defaults["overlay_extra"] = "/usr/share/waydroid-extra/overlay"
++defaults["overlay_extra_cfg"] = "/usr/share/waydroid-extra/overlay.cfg"
+ defaults["overlay_rw"] = defaults["work"] + "/overlay_rw"
+ defaults["overlay_work"] = defaults["work"] + "/overlay_work"
+ defaults["data"] = defaults["work"] + "/data"
+diff --git a/tools/helpers/images.py b/tools/helpers/images.py
+index 87b109e..1ddbd01 100644
+--- a/tools/helpers/images.py
++++ b/tools/helpers/images.py
+@@ -1,5 +1,6 @@
+ # Copyright 2021 Erfan Abdi
+ # SPDX-License-Identifier: GPL-3.0-or-later
++import configparser
+ import logging
+ import zipfile
+ import json
+@@ -196,13 +197,48 @@ def fix_hwcomposer(args):
+     helpers.mount.bind_file(args, fixed, path)
+     logging.info("hwcomposer: using a copy without its thread pool call")
+ 
++def extra_overlay(cfg):
++    """
++    The distribution's overlay of Android parts, if it was built for the
++    installed images: its overlay.cfg names their build times ([images]
++    system_datetime and vendor_datetime, as waydroid.cfg has them). Parts
++    built for one image need not work with another, so after an update to
++    images that it was not built for, Android starts without them.
++    """
++    path = tools.config.defaults["overlay_extra"]
++    if not os.path.isdir(path):
++        return None
++    built_for = configparser.ConfigParser()
++    try:
++        built_for.read(tools.config.defaults["overlay_extra_cfg"])
++        wanted = (built_for["images"]["system_datetime"],
++                  built_for["images"]["vendor_datetime"])
++    except (configparser.Error, KeyError):
++        logging.warning("Not mounting {}: no image build times in {}".format(
++            path, tools.config.defaults["overlay_extra_cfg"]))
++        return None
++    installed = (cfg["waydroid"].get("system_datetime", "0"),
++                 cfg["waydroid"].get("vendor_datetime", "0"))
++    if installed != wanted:
++        logging.warning("Not mounting {}: built for the images of {} and {}, "
++                        "installed are those of {} and {}".format(path, *wanted, *installed))
++        return None
++    logging.info("Mounting {} (built for these images)".format(path))
++    return path
++
+ def mount_rootfs(args, images_dir, session):
+     cfg = tools.config.load(args)
++    # The distribution's overlay, under the user's; also without the user's
++    # (mount_overlays off): Android may need its parts
++    extra = extra_overlay(cfg)
++    extra_system = [extra] if extra else []
++    extra_vendor = [extra + "/vendor"] if extra and os.path.isdir(extra + "/vendor") else []
+     helpers.mount.mount(args, images_dir + "/system.img",
+                         tools.config.defaults["rootfs"], umount=True)
+     if cfg["waydroid"]["mount_overlays"] == "True":
+         try:
+             helpers.mount.mount_overlay(args, [tools.config.defaults["overlay"],
++                                               *extra_system,
+                                                tools.config.defaults["rootfs"]],
+                                     tools.config.defaults["rootfs"],
+                                     upper_dir=tools.config.defaults["overlay_rw"] + "/system",
+@@ -211,15 +247,23 @@ def mount_rootfs(args, images_dir, session):
+             cfg["waydroid"]["mount_overlays"] = "False"
+             tools.config.save(args, cfg)
+             logging.warning("Mounting overlays failed. The feature has been disabled.")
++    if cfg["waydroid"]["mount_overlays"] != "True" and extra_system:
++        helpers.mount.mount_overlay(args, [*extra_system, tools.config.defaults["rootfs"]],
++                                    tools.config.defaults["rootfs"], create_folders=False)
+ 
+     helpers.mount.mount(args, images_dir + "/vendor.img",
+                            tools.config.defaults["rootfs"] + "/vendor")
+     if cfg["waydroid"]["mount_overlays"] == "True":
+         helpers.mount.mount_overlay(args, [tools.config.defaults["overlay"] + "/vendor",
++                                           *extra_vendor,
+                                            tools.config.defaults["rootfs"] + "/vendor"],
+                                     tools.config.defaults["rootfs"] + "/vendor",
+                                     upper_dir=tools.config.defaults["overlay_rw"] + "/vendor",
+                                     work_dir=tools.config.defaults["overlay_work"] + "/vendor")
++    elif extra_vendor:
++        helpers.mount.mount_overlay(args, [*extra_vendor, tools.config.defaults["rootfs"] + "/vendor"],
++                                    tools.config.defaults["rootfs"] + "/vendor",
++                                    create_folders=False)
+ 
+     for egl_path in ["/vendor/lib/egl", "/vendor/lib64/egl"]:
+         if os.path.isdir(egl_path):
+-- 
+2.53.0
+
