@@ -1,6 +1,6 @@
 Name:           waydroid
 Version:        1.6.3
-Release:        16
+Release:        20
 Summary:        Container-based approach to boot a full Android system
 License:        GPLv3
 URL:            https://waydro.id/
@@ -74,6 +74,11 @@ Patch25:        0026-user_manager-Mark-the-launchers-as-Android-apps-for-.patch
 # false), as with App Support: with a window per app, Android would otherwise
 # ask for a freeze whenever none is open (from the Nothing Phone (3a) port)
 Patch26:        0027-lxc-Never-freeze-Android-on-Sailfish-OS.patch
+# Sailfish OS: GetUserApps over D-Bus lists the Android apps that the caller
+# installed, and UninstallApp uninstalls one with Android's pm (waydroid app
+# remove cannot for an app from a store), for the Waydroid app's settings (the
+# home screen's uninstall button knows only App Support)
+Patch27:        0028-container_manager-The-user-s-Android-apps-over-D-Bus.patch
 
 BuildRequires:  systemd
 BuildRequires:  desktop-file-utils
