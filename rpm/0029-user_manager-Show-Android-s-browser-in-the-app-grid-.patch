@@ -1,0 +1,39 @@
+From e47dbbcde7df3219d08f8cc0e4ce6f2a9e7ec982 Mon Sep 17 00:00:00 2001
+From: Johannes Meyer zum Alten Borgloh <code@jzab.de>
+Date: Fri, 11 Dec 2026 13:40:46 +0100
+Subject: [PATCH 29/29] user_manager: Show Android's browser in the app grid on
+ Sailfish OS
+
+Waydroid gives Android's own apps a launcher that the app grid does not
+show, as the host has its own browser, clock and contacts. With a window
+for each Android app, Android's home screen is never shown, so on
+Android without Google apps nothing in the app grid led to a browser or
+an app store: a new user could not install a first app such as F-Droid.
+Android's browser (org.lineageos.jelly) is shown now; it opens in a
+window of its own. Launchers made before keep their NoDisplay key, so
+Android set up earlier keeps it hidden.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tools/services/user_manager.py | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/tools/services/user_manager.py b/tools/services/user_manager.py
+index 1aa8776..8c7e143 100644
+--- a/tools/services/user_manager.py
++++ b/tools/services/user_manager.py
+@@ -48,7 +48,10 @@ def start(args, session, unlocked_cb=None):
+         "org.lineageos.aperture",
+         "org.lineageos.eleven",
+         "org.lineageos.etar",
+-        "org.lineageos.jelly",
++        # Sailfish OS: not Android's browser (org.lineageos.jelly). With a
++        # window for each app, Android's home screen is never shown, and on
++        # Android without Google apps the browser is the way to a first app
++        # store.
+         "org.lineageos.recorder"
+     ]
+ 
+-- 
+2.53.0
+

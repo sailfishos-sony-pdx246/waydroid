@@ -1,6 +1,6 @@
 Name:           waydroid
 Version:        1.6.3
-Release:        20
+Release:        21
 Summary:        Container-based approach to boot a full Android system
 License:        GPLv3
 URL:            https://waydro.id/
@@ -79,6 +79,10 @@ Patch26:        0027-lxc-Never-freeze-Android-on-Sailfish-OS.patch
 # remove cannot for an app from a store), for the Waydroid app's settings (the
 # home screen's uninstall button knows only App Support)
 Patch27:        0028-container_manager-The-user-s-Android-apps-over-D-Bus.patch
+# Sailfish OS: Android's browser keeps its launcher in the app grid. With a
+# window for each app there is no Android home screen, and without Google apps
+# the browser is the way to a first app store
+Patch28:        0029-user_manager-Show-Android-s-browser-in-the-app-grid-.patch
 
 BuildRequires:  systemd
 BuildRequires:  desktop-file-utils
